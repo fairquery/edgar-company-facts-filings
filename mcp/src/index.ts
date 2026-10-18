@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Fairquery EDGAR stdio MCP server.
- * Free tools (direct sec.gov, no token): edgar_resolve_company, edgar_list_filings, edgar_get_filing_document,
+ * Free tools (direct sec.gov, no token): edgar_resolve_company, edgar_list_filings, edgar_get_filing_index, edgar_get_filing_document,
  *   edgar_get_company_facts, edgar_get_concept_across_companies.
  * - edgar_batch_export (paid): runs the public Apify Actor fairquery/edgar-company-facts-filings
  *   (requires APIFY_TOKEN, pay-per-event).
@@ -11,6 +11,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { READ_ONLY_OPEN_WORLD, compact, errorResult, jsonResult, pagedOutputSchema, pagedResult, proxyActor, rowsOutputSchema, rowsResult } from './common.js';
+import { parseFilingIndex } from './filing-index.js';
 import { SEC_TICKERS_URL, SecHttpError, htmlToText, loadTickers, padCik, resolveCik, secJson, secText, type TickerEntry } from './sec.js';
 
 const ACTOR_ID = 'fairquery~edgar-company-facts-filings';
@@ -38,7 +39,7 @@ function resolveOne(rows: TickerEntry[], query: string, limit: number): Record<s
 }
 
 function createServer(): McpServer {
-    const server = new McpServer({ name: 'fairquery-edgar', version: '1.2.5' });
+    const server = new McpServer({ name: 'fairquery-edgar', version: '1.3.0' });
 
     server.registerTool(
         'edgar_resolve_company',
@@ -144,7 +145,7 @@ function createServer(): McpServer {
             title: 'List SEC filings for a company',
             description: [
                 'List a single company\'s SEC EDGAR filings (newest first) with form type, filing/report dates, accession number and direct document URLs, filtered by form type and date range, with limit/offset paging.',
-                'Use to find which filings exist (e.g. "Apple\'s 10-Ks since 2020", "Tesla 8-Ks this year") and to get an accession_number / document_url for edgar_get_filing_document. Not for financial values (use edgar_get_company_facts).',
+                'Use to find which filings exist (e.g. "Apple\'s 10-Ks since 2020", "Tesla 8-Ks this year") and to get an accession_number / document_url for edgar_get_filing_document (or index_url for edgar_get_filing_index to see its exhibits). Not for financial values (use edgar_get_company_facts).',
                 'Behavior: GET to the data.sec.gov submissions API (throttled to <=5 requests/s).',
                 'RETURNS: one row per filing; accession_number and document_url feed edgar_get_filing_document (document_url is null when SEC lists no primary document; index_url lists every file). Errors: COMPANY_NOT_FOUND, NOT_FOUND, SEC_FETCH_FAILED (retryable).',
                 "WHEN NOT TO USE: for document text use edgar_get_filing_document; for XBRL numbers use edgar_get_company_facts; many companies at once -> edgar_get_concept_across_companies (free, one concept) or edgar_batch_export (paid).",
@@ -180,6 +181,57 @@ function createServer(): McpServer {
                     tickers: sub.tickers ?? [],
                     source_url: `https://data.sec.gov/submissions/CIK${c.cik}.json`,
                 });
+            } catch (e) {
+                return fail(e);
+            }
+        },
+    );
+
+    server.registerTool(
+        'edgar_get_filing_index',
+        {
+            title: 'List the documents and exhibits of one SEC filing',
+            description: [
+                'List every file of ONE SEC filing from its EDGAR filing index page: primary document, exhibits (EX-21 subsidiaries, EX-99.1 press release, ...) and XBRL data files, with SEC document type, description, size and a direct URL, plus filing header facts (form, filing date, acceptance time, period of report, 8-K items, filers).',
+                'Use when you need an exhibit or attachment rather than the primary document ("Apple\'s list of subsidiaries", "the press release attached to this 8-K"), or the 8-K item numbers of a filing; then pass a row\'s url to edgar_get_filing_document.',
+                'Behavior: one GET to the {accession}-index.htm page on www.sec.gov (throttled to <=5 requests/s, shared with the other edgar_* tools); company resolution may add one cached ticker-map request.',
+                'RETURNS: one "filing_document" row per file, in SEC sequence order (documents first, then data files); meta holds the filing header. Errors: INVALID_INPUT, INVALID_URL, COMPANY_NOT_FOUND, NOT_FOUND (no such filing for that CIK), SEC_FETCH_FAILED (retryable).',
+                'WHEN NOT TO USE: to find filings use edgar_list_filings first; to read a document\'s text use edgar_get_filing_document; for financial values use edgar_get_company_facts.',
+                'COST: free - direct sec.gov requests from this MCP server, no APIFY_TOKEN, no Apify billing.',
+                'PARAMETERS: give EITHER indexUrl (index_url from edgar_list_filings; wins if present) OR company + accessionNumber (both required together, else INVALID_INPUT). company only locates the filing folder: any CIK that filed or co-filed the accession works. docTypes filters rows by exact, case-insensitive SEC document type ("EX-21" does not match "EX-21.1"; use prefix matching yourself if needed) before paging; meta.document_count is SEC\'s own count and ignores the filter. doc_type of XBRL data files is e.g. "EX-101.SCH" or "XML". url points to the raw file (the inline-XBRL viewer prefix is removed), so it can be passed to edgar_get_filing_document as documentUrl.',
+                'EXAMPLE: {"company":"AAPL","accessionNumber":"0000320193-24-000123","docTypes":["EX-21.1"]} -> 1 row {"doc_type":"EX-21.1","document":"a10-kexhibit21109282024.htm","url":"https://www.sec.gov/Archives/edgar/data/320193/000032019324000123/a10-kexhibit21109282024.htm"}, meta.form "10-K", meta.period_of_report "2024-09-28".',
+            ].join('\n'),
+            inputSchema: {
+                indexUrl: z.string().url().optional().describe('Optional (alternative to company + accessionNumber). index_url from edgar_list_filings; must start with https://www.sec.gov/Archives/edgar/data/ and end with -index.htm or -index.html (else INVALID_URL). Example: https://www.sec.gov/Archives/edgar/data/320193/000032019324000123/0000320193-24-000123-index.htm'),
+                company: z.string().min(1).max(200).optional().describe('Optional, 1-200 chars; required together with accessionNumber when indexUrl is omitted. Ticker ("AAPL"), CIK ("320193") or registrant-name fragment ("Apple"; the first SEC ticker-map match is used).'),
+                accessionNumber: z.string().regex(/^\d{10}-?\d{2}-?\d{6}$/).optional().describe('Optional; required together with company when indexUrl is omitted. Format 10-2-6 digits with optional dashes (pattern ^\\d{10}-?\\d{2}-?\\d{6}$), e.g. "0000320193-24-000123" or "000032019324000123"'),
+                docTypes: z.array(z.string().min(1).max(30)).max(50).optional().describe('Optional, default omitted = all files. 1-50 exact SEC document types, case-insensitive. Example: ["EX-21.1","EX-99.1"]'),
+                limit: limitArg(100, 500),
+                offset: offsetArg,
+            },
+            outputSchema: pagedOutputSchema,
+            annotations: { title: 'List the documents of one SEC filing', ...READ_ONLY_OPEN_WORLD },
+        },
+        async ({ indexUrl, company, accessionNumber, docTypes, limit, offset }) => {
+            try {
+                let url = indexUrl;
+                if (!url) {
+                    if (!company || !accessionNumber) return errorResult('INVALID_INPUT', 'Provide indexUrl, or company + accessionNumber.');
+                    const c = await requireCompany(company);
+                    const digits = accessionNumber.replace(/-/g, '');
+                    const acc = `${digits.slice(0, 10)}-${digits.slice(10, 12)}-${digits.slice(12)}`;
+                    url = `https://www.sec.gov/Archives/edgar/data/${Number(c.cik)}/${digits}/${acc}-index.htm`;
+                }
+                if (!/^https:\/\/www\.sec\.gov\/Archives\/edgar\/data\/\d+\/\d{18}\/[\d-]+-index\.html?$/.test(url)) {
+                    return errorResult('INVALID_URL', 'indexUrl must look like https://www.sec.gov/Archives/edgar/data/{cik}/{accession digits}/{accession}-index.htm');
+                }
+                const { text } = await secText(url);
+                const { header, documents } = parseFilingIndex(text);
+                if (!documents.length && !header.form) return errorResult('NOT_FOUND', `No filing index content at ${url}`);
+                const types = docTypes?.length ? new Set(docTypes.map((t) => t.toUpperCase())) : undefined;
+                const rows = documents.filter((d) => !types || types.has(String(d.doc_type ?? '').toUpperCase()));
+                const accession = /\/(\d{10}-\d{2}-\d{6})-index\.html?$/.exec(url)?.[1] ?? null;
+                return pagedResult(rows, offset ?? 0, limit ?? 100, { accession_number: accession, ...header, index_url: url });
             } catch (e) {
                 return fail(e);
             }
