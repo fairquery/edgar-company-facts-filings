@@ -1,6 +1,6 @@
 # Changelog (MCP server)
 
-## 1.3.0 - unreleased (preview)
+## 1.3.0 - 2026-10-18
 - New free tool `edgar_get_filing_index`: every file of one SEC filing from its EDGAR filing index page (primary document, exhibits, XBRL data files) with SEC document type, description, size and a direct URL for edgar_get_filing_document, plus header facts (form, filing date, acceptance time, period of report, 8-K items, filers). Input: index_url from edgar_list_filings, or company + accessionNumber; optional exact docTypes filter; limit/offset paging. One sec.gov GET, same <=5 req/s throttle and User-Agent.
 - edgar_list_filings points to it. `npm run smoke` (offline parser fixture, also in CI) and `npm run test:live` cover it (10-K, EX-21.1 filter, exhibit text, 8-K items, unknown accession).
 
