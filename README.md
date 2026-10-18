@@ -264,7 +264,7 @@ Data originates from the U.S. Securities and Exchange Commission EDGAR system. F
 
 ## Links
 
-- Guide with a real run: [SEC EDGAR company facts API: XBRL financials and filings by ticker](https://fairquery.github.io/posts/sec-edgar-api-company-facts-xbrl-filings-by-ticker/)
+- Guide with a real run: [SEC EDGAR company facts API: XBRL financials and filings by ticker](https://getfairquery.com/posts/sec-edgar-api-company-facts-xbrl-filings-by-ticker/)
 - Apify Store: https://apify.com/fairquery/edgar-company-facts-filings
 - MCP: https://mcp.apify.com/?tools=fetch-actor-details,fairquery/edgar-company-facts-filings
 - GitHub: https://github.com/fairquery/edgar-company-facts-filings
